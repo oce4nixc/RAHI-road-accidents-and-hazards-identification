@@ -1,171 +1,194 @@
-"""Evaluate the Rahi event rules on labelled videos and write eval_report.json.
+"""Build the data/ folder that app.py (Rahi control room) reads.
 
-The app's "Model performance" view reads this file from data/replay/eval_report.json.
+Two modes
+---------
+1) Real events, from one or more rahi.pipeline runs:
 
-Simplest use (all videos share one camera/lane config):
+    python prepare_replay.py --run runs/real1 \
+        --loc "cam_demo=28.6280,77.2410,Test camera"
 
-    python evaluate.py --accident /content/TAD/test/accident \
-                       --normal   /content/TAD/test/normal \
-                       --config configs/rahi_test2.yaml --camera cam_demo \
-                       --weights yolov8s.pt --out data/replay/eval_report.json
+   Each --run folder must contain events.jsonl (and, if the pipeline saved them,
+   the evidence clips it names in the "clip" field). Output goes to data/replay/.
+   app.py prefers data/replay/ and falls back to data/demo/.
 
-Lane rules depend on camera geometry, so a fair evaluation needs lanes drawn for each
-camera. Use a manifest when videos come from different cameras:
+2) A clearly synthetic demo set, so the app always starts:
 
-    python evaluate.py --manifest manifest.csv --weights yolov8s.pt --out eval_report.json
+    python prepare_replay.py --demo
 
-manifest.csv columns:  video,label,camera,config      (label = accident | normal;
-camera and config are optional and fall back to --camera / --config)
+   Output goes to data/demo/. The app labels it "synthetic demo set".
 
-A video counts as "flagged" when the pipeline emits at least one event of a type listed in
---types. Results are saved per video under --work, so a Colab disconnect can be resumed
-(finished videos are skipped unless --force).
+Several --run folders are interleaved on one replay clock. Use --stagger to start
+each run N seconds after the previous one so they do not all fire at t=0.
 """
 from __future__ import annotations
 
 import argparse
-import csv
 import json
-import math
-import subprocess
+import random
+import shutil
 import sys
-from collections import Counter
 from pathlib import Path
 
-VIDEO_EXT = {".mp4", ".avi", ".mov", ".mkv"}
-DEFAULT_TYPES = "stalled_vehicle,abnormal_stop,wrong_way,collision_suspected"
+REQUIRED = ("t", "camera", "type")
+DEFAULTS = {"confidence": 0.5, "severity": "medium", "lane": "", "details": None, "clip": None}
+VALID_SEVERITY = {"critical", "high", "medium", "info"}
+
+DEMO_CAMERAS = {
+    "cam_01": ("Ghazipur Flyover", 28.6247, 77.3236),
+    "cam_02": ("DND Flyway", 28.5770, 77.2830),
+    "cam_03": ("Ashram Chowk", 28.5710, 77.2610),
+    "cam_04": ("ITO Junction", 28.6290, 77.2410),
+    "cam_05": ("Kalindi Kunj Road", 28.5320, 77.3040),
+    "cam_06": ("Noida Sector 62 Link", 28.6270, 77.3660),
+    "cam_07": ("Anand Vihar Crossing", 28.6470, 77.3160),
+}
 
 
-def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
-    """95% Wilson interval for a proportion. Wide for small n, which is the honest picture."""
-    if n == 0:
-        return (0.0, 0.0)
-    p = k / n
-    d = 1 + z * z / n
-    c = p + z * z / (2 * n)
-    m = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n))
-    return (round((c - m) / d, 3), round((c + m) / d, 3))
+def read_events(path: Path) -> list[dict]:
+    rows = []
+    for n, line in enumerate(path.read_text().splitlines(), 1):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rows.append(json.loads(line))
+        except json.JSONDecodeError as e:
+            sys.exit(f"{path}: line {n} is not valid JSON ({e})")
+    return rows
 
 
-def collect(args) -> list[dict]:
-    jobs: list[dict] = []
-    if args.manifest:
-        with open(args.manifest, newline="") as f:
-            for row in csv.DictReader(f):
-                label = row["label"].strip().lower()
-                if label not in ("accident", "normal"):
-                    sys.exit(f"manifest label must be accident or normal, got {label!r}")
-                jobs.append({"video": row["video"].strip(), "label": label,
-                             "camera": (row.get("camera") or args.camera).strip(),
-                             "config": (row.get("config") or args.config).strip()})
-    else:
-        for label, folder in (("accident", args.accident), ("normal", args.normal)):
-            if not folder:
-                continue
-            for p in sorted(Path(folder).rglob("*")):
-                if p.suffix.lower() in VIDEO_EXT:
-                    jobs.append({"video": str(p), "label": label, "camera": args.camera, "config": args.config})
-    if not jobs:
-        sys.exit("No videos found. Pass --accident/--normal folders or a --manifest.")
-    for j in jobs:
-        if not j["config"]:
-            sys.exit("A config is required (--config, or a config column in the manifest).")
-    return jobs
+def find_clip(run: Path, clip_field) -> Path | None:
+    """The pipeline stores a path; it may be relative to another working dir, so try a few places."""
+    if not isinstance(clip_field, str) or not clip_field:
+        return None
+    name = Path(clip_field).name
+    for cand in (Path(clip_field), run / clip_field, run / "clips" / name, run / name):
+        if cand.is_file():
+            return cand
+    hits = list(run.rglob(name))
+    return hits[0] if hits else None
 
 
-def run_pipeline(job: dict, out_dir: Path, args) -> tuple[bool, str]:
-    cmd = [sys.executable, "-m", "rahi.pipeline", "--video", job["video"], "--camera", job["camera"],
-           "--config", job["config"], "--weights", args.weights, "--out", str(out_dir)]
-    if args.imgsz:
-        cmd += ["--imgsz", str(args.imgsz)]
-    if args.device:
-        cmd += ["--device", args.device]
-    cmd += args.extra.split() if args.extra else []
-    proc = subprocess.run(cmd, capture_output=True, text=True)
-    if proc.returncode != 0:
-        tail = (proc.stderr or proc.stdout).strip().splitlines()[-3:]
-        return False, " | ".join(tail)
-    return True, ""
+def write_cameras(data_dir: Path, locs: dict[str, tuple[str, float, float]], force: bool) -> None:
+    path = data_dir / "cameras.json"
+    cams = json.loads(path.read_text()) if path.exists() else {}
+    for key, (name, lat, lon) in locs.items():
+        if key in cams and not force:
+            continue
+        cams[key] = {"name": name, "lat": lat, "lon": lon}
+    cams.setdefault("_note", "Camera locations. Keys starting with _ are ignored by the app.")
+    path.write_text(json.dumps(cams, indent=2, ensure_ascii=False))
 
 
-def read_types(out_dir: Path) -> list[str]:
-    p = out_dir / "events.jsonl"
-    if not p.exists():
-        return []
-    return [json.loads(l).get("type", "") for l in p.read_text().splitlines() if l.strip()]
+def parse_loc(text: str) -> tuple[str, tuple[str, float, float]]:
+    # "cam_demo=28.628,77.241,Display name"
+    try:
+        key, rest = text.split("=", 1)
+        lat, lon, name = rest.split(",", 2)
+        return key.strip(), (name.strip(), float(lat), float(lon))
+    except ValueError:
+        sys.exit(f'--loc must look like "cam_demo=28.628,77.241,Camera name" (got: {text!r})')
+
+
+def build_real(args) -> None:
+    data_dir = Path(args.data)
+    out = data_dir / "replay"
+    if out.exists() and args.clean:
+        shutil.rmtree(out)
+    (out / "clips").mkdir(parents=True, exist_ok=True)
+
+    locs = dict(parse_loc(t) for t in args.loc)
+    all_rows: list[dict] = []
+    copied = missing_clips = 0
+    for idx, run_s in enumerate(args.run):
+        run = Path(run_s)
+        ev_path = run / "events.jsonl"
+        if not ev_path.exists():
+            sys.exit(f"{ev_path} not found. Run rahi.pipeline first and pass its --out folder.")
+        rows = read_events(ev_path)
+        offset = idx * args.stagger
+        for r in rows:
+            for k in REQUIRED:
+                if k not in r:
+                    sys.exit(f"{ev_path}: an event is missing the required field '{k}': {r}")
+            for k, v in DEFAULTS.items():
+                r.setdefault(k, v)
+            if r["severity"] not in VALID_SEVERITY:
+                r["severity"] = "medium"
+            r["t"] = round(float(r["t"]) + offset, 2)
+            r["confidence"] = round(float(r["confidence"]), 3)
+            src = find_clip(run, r.get("clip"))
+            if src is not None:
+                new_name = f"r{idx}_{src.name}"
+                shutil.copy2(src, out / "clips" / new_name)
+                r["clip"] = new_name
+                copied += 1
+            else:
+                if r.get("clip"):
+                    missing_clips += 1
+                r["clip"] = None
+            r.pop("box", None)  # not used by the app; keeps the file small
+            all_rows.append(r)
+        print(f"{run}: {len(rows)} events")
+
+    all_rows.sort(key=lambda r: r["t"])
+    (out / "events.jsonl").write_text("\n".join(json.dumps(r) for r in all_rows) + "\n")
+
+    cams_in_events = sorted({r["camera"] for r in all_rows})
+    write_cameras(data_dir, locs, args.force)
+    known = json.loads((data_dir / "cameras.json").read_text())
+    unplaced = [c for c in cams_in_events if c not in known]
+    print(f"\nWrote {out / 'events.jsonl'}: {len(all_rows)} events, {copied} evidence clips copied")
+    if missing_clips:
+        print(f"WARNING: {missing_clips} events name a clip file that was not found; they will show 'no evidence clip'.")
+    if unplaced:
+        print("WARNING: no map location for: " + ", ".join(unplaced))
+        for c in unplaced:
+            print(f'   add:  --loc "{c}=LAT,LON,Display name"')
+    print("Next: commit the whole data/ folder to GitHub, then reboot the Streamlit app.")
+
+
+def build_demo(args) -> None:
+    data_dir = Path(args.data)
+    out = data_dir / "demo"
+    out.mkdir(parents=True, exist_ok=True)
+    rng = random.Random(7)
+    kinds = [("stalled_vehicle", "high"), ("abnormal_stop", "medium"), ("wrong_way", "critical"),
+             ("collision_suspected", "critical"), ("emergency_vehicle", "info")]
+    rows = []
+    for i in range(24):
+        kind, sev = rng.choice(kinds)
+        cam = rng.choice(sorted(DEMO_CAMERAS))
+        lane = rng.choice(["LEFT", "MID", "RIGHT"])
+        rows.append({
+            "video": f"demo_{i:02d}.mp4", "camera": cam, "type": kind,
+            "t": round(rng.uniform(5, 170), 2), "confidence": round(rng.uniform(0.45, 0.95), 3),
+            "severity": sev, "lane": lane, "clip": None,
+            "details": {"stopped_s": float(rng.choice([6, 9, 14, 22])), "peers": rng.randint(2, 20), "cls": "car",
+                        "cos": round(rng.uniform(-0.99, -0.6), 2)},
+        })
+    rows.sort(key=lambda r: r["t"])
+    (out / "events.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    write_cameras(data_dir, {k: v for k, v in DEMO_CAMERAS.items()}, args.force)
+    print(f"Wrote synthetic demo set: {out / 'events.jsonl'} ({len(rows)} events, SYNTHETIC)")
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--accident", help="folder of videos that contain an accident")
-    ap.add_argument("--normal", help="folder of normal-traffic videos")
-    ap.add_argument("--manifest", help="CSV with video,label[,camera,config]")
-    ap.add_argument("--config", default="", help="rahi YAML config (lanes + thresholds)")
-    ap.add_argument("--camera", default="cam_demo")
-    ap.add_argument("--weights", default="yolov8s.pt")
-    ap.add_argument("--imgsz", type=int, default=0)
-    ap.add_argument("--device", default="")
-    ap.add_argument("--extra", default="", help="extra flags passed to rahi.pipeline, as one string")
-    ap.add_argument("--types", default=DEFAULT_TYPES, help="comma list of event types that count as a flag")
-    ap.add_argument("--work", default="runs/eval", help="per-video pipeline outputs go here")
-    ap.add_argument("--out", default="data/replay/eval_report.json")
-    ap.add_argument("--force", action="store_true", help="re-run videos that already have results")
+    ap.add_argument("--run", action="append", default=[], help="rahi.pipeline --out folder (repeatable)")
+    ap.add_argument("--loc", action="append", default=[], help='"camera_key=lat,lon,Display name" (repeatable)')
+    ap.add_argument("--stagger", type=float, default=0.0, help="seconds between the start of consecutive runs")
+    ap.add_argument("--data", default="data", help="data folder read by app.py")
+    ap.add_argument("--clean", action="store_true", help="delete data/replay before writing")
+    ap.add_argument("--force", action="store_true", help="overwrite existing camera locations")
+    ap.add_argument("--demo", action="store_true", help="write the synthetic demo set instead")
     args = ap.parse_args()
-
-    flag_types = {t.strip() for t in args.types.split(",") if t.strip()}
-    jobs = collect(args)
-    work = Path(args.work)
-    per_video, errors = [], []
-
-    for i, job in enumerate(jobs, 1):
-        stem = Path(job["video"]).stem
-        out_dir = work / f"{job['label']}_{i:03d}_{stem}"
-        done = (out_dir / "events.jsonl").exists() or (out_dir / "_ok").exists()
-        if args.force or not done:
-            out_dir.mkdir(parents=True, exist_ok=True)
-            ok, err = run_pipeline(job, out_dir, args)
-            if not ok:
-                errors.append({"video": job["video"], "error": err})
-                print(f"[{i}/{len(jobs)}] ERROR {job['video']}: {err}")
-                continue
-            (out_dir / "_ok").write_text("ok")
-        types = read_types(out_dir)
-        hit = [t for t in types if t in flag_types]
-        per_video.append({"video": Path(job["video"]).name, "label": job["label"], "camera": job["camera"],
-                          "flagged": bool(hit), "events": len(types), "types": ", ".join(sorted(set(hit)))})
-        print(f"[{i}/{len(jobs)}] {job['label']:8s} {Path(job['video']).name}: {len(hit)} flagged events")
-
-    acc = [v for v in per_video if v["label"] == "accident"]
-    nor = [v for v in per_video if v["label"] == "normal"]
-    a_hit, n_hit = sum(v["flagged"] for v in acc), sum(v["flagged"] for v in nor)
-
-    def rate(k, n):
-        lo, hi = wilson(k, n)
-        return {"videos": n, "flagged": k, "rate": round(k / n, 3) if n else None, "ci95_low": lo, "ci95_high": hi}
-
-    by_type = Counter()
-    for v in per_video:
-        for t in filter(None, v["types"].split(", ")):
-            by_type[(t, v["label"])] += 1
-    by_type_table = {t: {"accident_videos": by_type[(t, "accident")], "normal_videos": by_type[(t, "normal")]}
-                     for t in sorted({t for t, _ in by_type})}
-
-    report = {
-        "video_level": {"accident_videos": len(acc), "accident_flagged": a_hit,
-                        "normal_videos": len(nor), "normal_flagged": n_hit, "per_video": per_video},
-        "overall": {"accident (recall)": rate(a_hit, len(acc)), "normal (false alarm rate)": rate(n_hit, len(nor))},
-        "by_event_type": by_type_table,
-        # plain string on purpose: app.py draws every dict-valued key as a table, so keep this one a string
-        "notes": f"flag types: {', '.join(sorted(flag_types))}; config: {args.config or 'per-video (manifest)'}; "
-                 f"weights: {args.weights}; failed videos: {len(errors)}",
-    }
-    outp = Path(args.out)
-    outp.parent.mkdir(parents=True, exist_ok=True)
-    outp.write_text(json.dumps(report, indent=2))
-    print(f"\nAccident videos flagged: {a_hit}/{len(acc)}   Normal videos with false alarms: {n_hit}/{len(nor)}")
-    if errors:
-        print(f"{len(errors)} videos failed (see messages above); they are not counted.")
-    print(f"Wrote {outp}")
+    if args.demo:
+        build_demo(args)
+    elif args.run:
+        build_real(args)
+    else:
+        ap.error("give at least one --run folder, or --demo")
 
 
 if __name__ == "__main__":
