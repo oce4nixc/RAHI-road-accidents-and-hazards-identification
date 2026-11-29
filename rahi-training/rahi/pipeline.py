@@ -10,6 +10,7 @@ import json
 from collections import deque
 from pathlib import Path
 
+import numpy as np
 import yaml
 
 from .events import Config, Det, EventEngine, Lane
@@ -58,7 +59,33 @@ class ClipRecorder:
             p["w"].release()
 
 
-def run_video(video, camera, cfg_path, weights, out_dir: Path, conf=0.3, imgsz=960, device=None):
+class CameraMotion:
+    """Estimates cumulative camera translation (px) vs frame 0 from background features.
+    Subtracting it makes parked cars stationary again when the camera shakes or drifts."""
+
+    def __init__(self):
+        import cv2
+        self.cv2, self.prev, self.cum, self.max = cv2, None, np.zeros(2), 0.0
+
+    def update(self, frame, boxes):
+        cv2 = self.cv2
+        g = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        if self.prev is not None:
+            mask = np.full(g.shape, 255, np.uint8)
+            for x1, y1, x2, y2 in boxes:
+                cv2.rectangle(mask, (int(x1) - 6, int(y1) - 6), (int(x2) + 6, int(y2) + 6), 0, -1)
+            p0 = cv2.goodFeaturesToTrack(self.prev, 300, 0.01, 8, mask=mask)
+            if p0 is not None and len(p0) >= 10:
+                p1, st, _ = cv2.calcOpticalFlowPyrLK(self.prev, g, p0, None)
+                ok = st.ravel() == 1
+                if ok.sum() >= 10:
+                    self.cum = self.cum + np.median((p1[ok] - p0[ok]).reshape(-1, 2), axis=0)
+                    self.max = max(self.max, float(np.hypot(*self.cum)))
+        self.prev = g
+        return self.cum
+
+
+def run_video(video, camera, cfg_path, weights, out_dir: Path, conf=0.3, imgsz=960, device=None, stabilize=True):
     import cv2
     from ultralytics import YOLO
 
@@ -71,22 +98,27 @@ def run_video(video, camera, cfg_path, weights, out_dir: Path, conf=0.3, imgsz=9
     ids = [i for i, n in names.items() if n in vehicle_names] or None
     engine, rec, stem = EventEngine(lanes, cfg), ClipRecorder(out_dir / "clips", fps), Path(video).stem
     records = []
+    motion = CameraMotion() if stabilize else None
     stream = model.track(source=str(video), stream=True, persist=True, tracker="bytetrack.yaml",
                          conf=conf, imgsz=imgsz, classes=ids, device=device, verbose=False)
     for k, r in enumerate(stream):
         t = k / fps
         rec.push(r.orig_img)
+        raw = r.boxes.xyxy.tolist() if r.boxes is not None else []
+        sh = motion.update(r.orig_img, raw) if motion else np.zeros(2)
         if r.boxes is None or r.boxes.id is None:
             continue
-        dets = [Det(int(i), names[int(c)], tuple(b), float(s)) for i, c, b, s in
-                zip(r.boxes.id, r.boxes.cls, r.boxes.xyxy.tolist(), r.boxes.conf)]
+        dets = [Det(int(i), names[int(c)], (b[0] - sh[0], b[1] - sh[1], b[2] - sh[0], b[3] - sh[1]), float(s))
+                for i, c, b, s in zip(r.boxes.id, r.boxes.cls, raw, r.boxes.conf)]
         for ev in engine.update(k, t, dets):
             clip = rec.start(f"{stem}_{ev.type}_{ev.track_id}_{int(t)}s")
             records.append({"video": Path(video).name, "camera": camera, "type": ev.type, "t": round(t, 2),
                             "frame": k, "confidence": ev.confidence, "severity": ev.severity,
-                            "lane": ev.lane_id, "track_id": ev.track_id, "box": ev.box,
+                            "lane": ev.lane_id, "track_id": ev.track_id, "box": [float(ev.box[0] + sh[0]), float(ev.box[1] + sh[1]), float(ev.box[2] + sh[0]), float(ev.box[3] + sh[1])],
                             "clip": clip, "details": ev.details})
     rec.close()
+    if motion:
+        print(f"{Path(video).name}: max camera drift {motion.max:.1f}px")
     return records
 
 
@@ -100,12 +132,13 @@ def main():
     ap.add_argument("--conf", type=float, default=0.3)
     ap.add_argument("--imgsz", type=int, default=960)
     ap.add_argument("--device", default=None)
+    ap.add_argument("--no-stabilize", action="store_true")
     a = ap.parse_args()
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     with open(out / "events.jsonl", "w") as f:
         for v in a.video:
-            recs = run_video(v, a.camera, a.config, a.weights, out, a.conf, a.imgsz, a.device)
+            recs = run_video(v, a.camera, a.config, a.weights, out, a.conf, a.imgsz, a.device, not a.no_stabilize)
             for r in recs:
                 f.write(json.dumps(r) + "\n")
             print(f"{v}: {len(recs)} events")

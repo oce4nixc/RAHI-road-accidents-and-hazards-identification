@@ -44,3 +44,13 @@ def test_wrong_way_fires_once():
 def test_non_live_lane_ignores_stops():
     bay = Lane("BAY", LANE.polygon, direction=(0, -1), live=False)
     assert run({1: (2000, 0), 2: (2900, -40)}, 30, lane=bay) == []
+
+
+def test_tiny_far_boxes_are_ignored():
+    # 8px-tall box "moving" the wrong way fast: jitter-sized, must not alert
+    eng, events = EventEngine([LANE]), []
+    for k in range(120):
+        t = k / FPS
+        y = 500 + 40 * t
+        events += eng.update(k, t, [Det(1, "car", (80, y - 8, 90, y), 0.9)])
+    assert events == []

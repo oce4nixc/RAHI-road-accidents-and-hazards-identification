@@ -66,6 +66,8 @@ class Config:
     wrongway_min_s: float = 2.0
     min_track_age_s: float = 1.5
     stale_s: float = 3.0
+    min_box_h: float = 14.0        # ignore tiny far-away boxes (jitter dominates)
+    wrongway_min_px: float = 20.0  # real pixel displacement needed before judging direction
 
 
 @dataclass
@@ -136,7 +138,8 @@ class EventEngine:
                 by_lane.setdefault(tr.lane.id, []).append(tr)
         events: list[Event] = []
         for tr in active:
-            if tr.speed is None or tr.lane is None or t - tr.first_t < c.min_track_age_s:
+            if (tr.speed is None or tr.lane is None or t - tr.first_t < c.min_track_age_s
+                    or tr.box[3] - tr.box[1] < c.min_box_h):
                 tr.still_since = tr.wrong_since = None
                 continue
             events += self._stopped(tr, t, frame, by_lane[tr.lane.id])
@@ -174,6 +177,9 @@ class EventEngine:
             tr.wrong_since = None
             return []
         n = math.hypot(*tr.vec) or 1.0
+        if n < c.wrongway_min_px:
+            tr.wrong_since = None
+            return []
         cos = (tr.vec[0] * lane.direction[0] + tr.vec[1] * lane.direction[1]) / n
         if cos >= c.wrongway_cos:
             tr.wrong_since = None

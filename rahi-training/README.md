@@ -20,7 +20,7 @@ python -m pytest -q          # rule engine + evaluator tests (no GPU, no video n
 |---|---|
 | Rule engine (stalled vehicle, abnormal stop, wrong-way, queue suppression) | Written, unit-tested on synthetic tracks |
 | Evaluator (precision, recall, false alerts/hour, delay, day/night slices) | Written, unit-tested |
-| Video pipeline + clip recorder | Written, **not yet run on real video** |
+| Video pipeline + clip recorder + camera-shake compensation | Runs end to end on a real clip (Colab T4) |
 | Detector training script | Written, **not yet run** |
 | Collision, red-light, helmet, lane-change, emergency vehicle | Not started |
 
@@ -30,7 +30,7 @@ Confidence scores are heuristic. Report them as uncalibrated until you fit them 
 1. **Get footage.** Fixed-camera clips, a few hours across day, night and rain. Public sets (DoTA, CADP, AI City anomaly track, IDD) plus a small amount of Indian CCTV-style footage you label yourself. Check each licence.
 2. **Zero-shot baseline first.** Run `yolov8s.pt` (COCO) on 2-3 clips. COCO has no auto-rickshaw, so expect misses. That gap is your fine-tuning story.
 3. **Draw lanes.** Locally: `python tools/draw_lanes.py --video clip.mp4` (needs a mouse window, so it does not work in Colab). In Colab use the grid-frame cell in `notebooks/rahi_colab.ipynb` and type the coordinates into `configs/rahi.yaml`.
-4. **Run.** `python -m rahi.pipeline --video clip.mp4 --camera cam_demo --out runs/demo`
+4. **Run.** `python -m rahi.pipeline --video clip.mp4 --camera highway_demo --out runs/demo`
 5. **Label ground truth** for event times (`t_start`, `t_end`) in the format shown in `eval/evaluate.py`.
 6. **Score.** `python eval/evaluate.py --gt gt.json --pred runs/demo/events.jsonl --sweep`
 7. **Fine-tune the detector.** Fill `data/detector/` per `data/rahi_detector.yaml`, then `python train/train_detector.py`. Re-run steps 4-6 with `--weights runs/train/rahi_det/weights/best.pt` and compare.
@@ -45,3 +45,13 @@ Confidence scores are heuristic. Report them as uncalibrated until you fit them 
 - Speeds are in box-heights per second, so thresholds roughly survive perspective. Re-check per camera.
 - A stopped vehicle is ignored when most vehicles in its lane are also stopped (queue or red light). Mark signal-stop zones `live: false`.
 - Camera shake or PTZ movement breaks lane polygons: use fixed cameras for the demo.
+
+## Control-room app (replay mode)
+```
+cd app && pip install -r requirements.txt && streamlit run app.py
+```
+- No data? It runs on a synthetic demo set (`app/data/demo/`).
+- Real data: run the pipeline, then `python tools/prepare_replay.py --events runs/lanes/events.jsonl --out app/data/replay` and commit `app/data/replay/`.
+- Camera coordinates: edit `app/data/cameras.json` (the shipped ones are demo locations).
+- Deploy: Streamlit Community Cloud, main file `rahi-training/app/app.py`. Add a `.streamlit/config.toml` (copy `app/.streamlit/config.toml`) at the repo root for the dark theme.
+- Operator decisions are saved to `app/data/feedback.jsonl` locally (ephemeral on Streamlit Cloud; use the Decision log download).

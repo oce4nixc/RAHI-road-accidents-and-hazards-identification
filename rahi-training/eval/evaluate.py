@@ -42,6 +42,25 @@ def evaluate(preds, gt, thr=0.0, tol=3.0, tag=None):
     return out
 
 
+def video_level(preds, gt, thr=0.0):
+    """Did the system raise at least one alert on each video? Needs "label": "accident"|"normal" per video."""
+    rows, tp, pos, fa, neg = [], 0, 0, 0, 0
+    for name, v in gt["videos"].items():
+        if "label" not in v:
+            continue
+        hits = sorted((p["t"], p["type"]) for p in preds if p["video"] == name and p["confidence"] >= thr)
+        flagged = bool(hits)
+        if v["label"] == "accident":
+            pos, tp = pos + 1, tp + flagged
+        else:
+            neg, fa = neg + 1, fa + flagged
+        rows.append({"video": name, "label": v["label"], "alerts": len(hits),
+                     "first_alert_s": round(hits[0][0], 1) if hits else None})
+    return {"accident_videos": pos, "accident_flagged": tp, "recall": round(tp / pos, 3) if pos else None,
+            "normal_videos": neg, "normal_flagged": fa, "false_alarm_rate": round(fa / neg, 3) if neg else None,
+            "per_video": rows}
+
+
 def show(title, res):
     print(f"\n== {title}")
     print(f"{'type':18}{'gt':>5}{'tp':>5}{'fp':>5}{'prec':>8}{'recall':>8}{'FA/hr':>8}{'delay_s':>9}")
@@ -58,9 +77,17 @@ def main():
     ap.add_argument("--thr", type=float, default=0.0, help="confidence threshold")
     ap.add_argument("--sweep", action="store_true", help="precision/recall across thresholds")
     ap.add_argument("--out", default=None)
+    ap.add_argument("--video-level", action="store_true", help="accident-vs-normal video check")
     a = ap.parse_args()
     gt = json.load(open(a.gt))
     preds = [json.loads(l) for l in open(a.pred) if l.strip()]
+    if a.video_level:
+        r = video_level(preds, gt, a.thr)
+        print(f"accident videos flagged: {r['accident_flagged']}/{r['accident_videos']} (recall {r['recall']})")
+        print(f"normal videos flagged:   {r['normal_flagged']}/{r['normal_videos']} (false-alarm rate {r['false_alarm_rate']})")
+        for row in r["per_video"]:
+            print(f"  {row['video']:40} {row['label']:9} alerts={row['alerts']:<3} first={row['first_alert_s']}")
+        return
     report = {"overall": evaluate(preds, gt, a.thr, a.tol)}
     show("overall", report["overall"])
     for tag in sorted({t for v in gt["videos"].values() for t in v.get("tags", [])}):
