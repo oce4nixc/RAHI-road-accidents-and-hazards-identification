@@ -1,0 +1,12 @@
+{"video": "demo", "camera": "C-0615", "type": "abnormal_stop", "t": 20, "confidence": 0.74, "severity": "medium", "lane": "L1", "details": {"stopped_s": 6.0, "peers": 3}, "clip": "data/demo/clips/demo_stalled.mp4"}
+{"video": "demo", "camera": "C-0871", "type": "wrong_way", "t": 55, "confidence": 0.88, "severity": "critical", "lane": "L2", "details": {"cos": -0.97}, "clip": "data/demo/clips/demo_wrong_way.mp4"}
+{"video": "demo", "camera": "C-1042", "type": "abnormal_stop", "t": 90, "confidence": 0.81, "severity": "medium", "lane": "L2", "details": {"stopped_s": 6.2, "peers": 4}, "clip": "data/demo/clips/demo_stalled.mp4"}
+{"video": "demo", "camera": "C-1042", "type": "stalled_vehicle", "t": 110, "confidence": 0.92, "severity": "high", "lane": "L2", "details": {"stopped_s": 20.4, "peers": 4}, "clip": "data/demo/clips/demo_stalled.mp4"}
+{"video": "demo", "camera": "C-0233", "type": "collision_suspected", "t": 170, "confidence": 0.71, "severity": "critical", "lane": "L1", "details": {}, "clip": null}
+{"video": "demo", "camera": "C-0512", "type": "abnormal_stop", "t": 215, "confidence": 0.64, "severity": "medium", "lane": "L1", "details": {"stopped_s": 6.1, "peers": 2}, "clip": "data/demo/clips/demo_stalled.mp4"}
+{"video": "demo", "camera": "C-0512", "type": "stalled_vehicle", "t": 260, "confidence": 0.83, "severity": "high", "lane": "L1", "details": {"stopped_s": 20.2, "peers": 2}, "clip": "data/demo/clips/demo_stalled.mp4"}
+{"video": "demo", "camera": "C-0615", "type": "wrong_way", "t": 300, "confidence": 0.69, "severity": "critical", "lane": "L2", "details": {"cos": -0.91}, "clip": "data/demo/clips/demo_wrong_way.mp4"}
+{"video": "demo", "camera": "C-0871", "type": "stalled_vehicle", "t": 350, "confidence": 0.77, "severity": "high", "lane": "L1", "details": {"stopped_s": 20.5, "peers": 5}, "clip": "data/demo/clips/demo_stalled.mp4"}
+{"video": "demo", "camera": "C-1042", "type": "emergency_vehicle", "t": 400, "confidence": 0.9, "severity": "info", "lane": "L2", "details": {"vehicle": "Ambulance A-17"}, "clip": null}
+{"video": "demo", "camera": "C-0233", "type": "abnormal_stop", "t": 470, "confidence": 0.58, "severity": "medium", "lane": "L2", "details": {"stopped_s": 6.3, "peers": 3}, "clip": "data/demo/clips/demo_stalled.mp4"}
+{"video": "demo", "camera": "C-0512", "type": "wrong_way", "t": 540, "confidence": 0.86, "severity": "critical", "lane": "L1", "details": {"cos": -0.95}, "clip": "data/demo/clips/demo_wrong_way.mp4"}

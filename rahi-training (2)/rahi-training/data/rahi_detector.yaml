@@ -1,0 +1,15 @@
+# YOLO detector dataset. Put images/labels in data/detector/{images,labels}/{train,val,test}
+# Split by CAMERA/scene (not random frames) so test scores are honest.
+path: data/detector
+train: images/train
+val: images/val
+test: images/test
+names:
+  0: car
+  1: motorcycle
+  2: auto_rickshaw
+  3: bus
+  4: truck
+  5: bicycle
+  6: pedestrian
+  7: ambulance
