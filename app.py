@@ -111,7 +111,7 @@ def toggle():
 
 def reset():
     ss.clock, ss.playing, ss.selected = 0.0, False, None
-
+    ss.pop("scrub", None)
 
 with st.sidebar:
     st.markdown("## Rahi")
