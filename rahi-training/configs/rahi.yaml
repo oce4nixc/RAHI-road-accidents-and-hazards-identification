@@ -1,0 +1,17 @@
+# Per-camera setup. Draw lane polygons with: python tools/draw_lanes.py --video clip.mp4
+vehicle_classes: [car, motorcycle, bus, truck, auto_rickshaw]   # must match the model's class names
+
+defaults:            # shared thresholds, override per camera below
+  stalled_s: 20
+  abnormal_stop_s: 6
+
+cameras:
+  cam_demo:
+    lanes:
+      - id: L1       # example only: replace with your own polygons (pixel coords of the video)
+        polygon: [[300, 720], [520, 300], [640, 300], [640, 720]]
+        direction: [0, -1]     # legal travel direction in the image (up = away from camera)
+      - id: L2
+        polygon: [[640, 720], [640, 300], [760, 300], [980, 720]]
+        direction: [0, -1]
+    thresholds: {}
