@@ -85,7 +85,7 @@ class CameraMotion:
         return self.cum
 
 
-def run_video(video, camera, cfg_path, weights, out_dir: Path, conf=0.3, imgsz=960, device=None, stabilize=True):
+def run_video(video, camera, cfg_path, weights, out_dir: Path, conf=0.3, imgsz=960, device=None, stabilize=True, max_seconds=None):
     import cv2
     from ultralytics import YOLO
 
@@ -103,6 +103,8 @@ def run_video(video, camera, cfg_path, weights, out_dir: Path, conf=0.3, imgsz=9
                          conf=conf, imgsz=imgsz, classes=ids, device=device, verbose=False)
     for k, r in enumerate(stream):
         t = k / fps
+        if max_seconds and t > max_seconds:
+            break
         rec.push(r.orig_img)
         raw = r.boxes.xyxy.tolist() if r.boxes is not None else []
         sh = motion.update(r.orig_img, raw) if motion else np.zeros(2)
@@ -133,12 +135,13 @@ def main():
     ap.add_argument("--imgsz", type=int, default=960)
     ap.add_argument("--device", default=None)
     ap.add_argument("--no-stabilize", action="store_true")
+    ap.add_argument("--max-seconds", type=float, default=None, help="only process the first N seconds of each video")
     a = ap.parse_args()
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     with open(out / "events.jsonl", "w") as f:
         for v in a.video:
-            recs = run_video(v, a.camera, a.config, a.weights, out, a.conf, a.imgsz, a.device, not a.no_stabilize)
+            recs = run_video(v, a.camera, a.config, a.weights, out, a.conf, a.imgsz, a.device, not a.no_stabilize, a.max_seconds)
             for r in recs:
                 f.write(json.dumps(r) + "\n")
             print(f"{v}: {len(recs)} events")

@@ -87,6 +87,8 @@ def main():
         print(f"normal videos flagged:   {r['normal_flagged']}/{r['normal_videos']} (false-alarm rate {r['false_alarm_rate']})")
         for row in r["per_video"]:
             print(f"  {row['video']:40} {row['label']:9} alerts={row['alerts']:<3} first={row['first_alert_s']}")
+        if a.out:
+            json.dump({"video_level": r}, open(a.out, "w"), indent=2)
         return
     report = {"overall": evaluate(preds, gt, a.thr, a.tol)}
     show("overall", report["overall"])
