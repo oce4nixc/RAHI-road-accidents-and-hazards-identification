@@ -1,0 +1,43 @@
+{
+  "cam_01": {
+    "name": "Ghazipur Flyover",
+    "lat": 28.6247,
+    "lon": 77.3236
+  },
+  "cam_02": {
+    "name": "DND Flyway",
+    "lat": 28.577,
+    "lon": 77.283
+  },
+  "cam_03": {
+    "name": "Ashram Chowk",
+    "lat": 28.571,
+    "lon": 77.261
+  },
+  "cam_04": {
+    "name": "ITO Junction",
+    "lat": 28.629,
+    "lon": 77.241
+  },
+  "cam_05": {
+    "name": "Kalindi Kunj Road",
+    "lat": 28.532,
+    "lon": 77.304
+  },
+  "cam_06": {
+    "name": "Noida Sector 62 Link",
+    "lat": 28.627,
+    "lon": 77.366
+  },
+  "cam_07": {
+    "name": "Anand Vihar Crossing",
+    "lat": 28.647,
+    "lon": 77.316
+  },
+  "_note": "Camera locations. Keys starting with _ are ignored by the app.",
+  "highway_stress": {
+    "name": "Test clip (stock footage)",
+    "lat": 28.628,
+    "lon": 77.241
+  }
+}
