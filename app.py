@@ -15,6 +15,7 @@ import streamlit as st
 
 ROOT = Path(__file__).parent
 DATA = ROOT / "data"
+LOGO = next(iter(sorted((ROOT / "assets").glob("logo.*"))), None) if (ROOT / "assets").is_dir() else None
 BASE = DATA / "replay" if (DATA / "replay" / "events.jsonl").exists() else DATA / "demo"
 st.set_page_config(page_title="Rahi · Control room", layout="wide")
 
@@ -35,8 +36,8 @@ st.markdown("""<style>
 .tag{display:inline-block;padding:1px 8px;border-radius:8px;font-size:11px;font-weight:700;margin-left:6px}
 .tag-sim{background:rgba(255,176,32,.16);color:#FFB020;border:1px solid #FFB020}
 .tag-rec{background:rgba(34,197,94,.16);color:#22C55E;border:1px solid #22C55E}
-.brand{font-size:26px;font-weight:800;line-height:1.1}
-.sub{opacity:.65;font-size:13px}
+.brand{font-size:34px;font-weight:800;letter-spacing:.14em;line-height:1.05;margin:2px 0 2px}
+.sub{opacity:.65;font-size:12px;line-height:1.3;margin-bottom:6px}
 </style>""", unsafe_allow_html=True)
 
 GREEN, AMBER, YELLOW, RED, GREY = "#22C55E", "#FFB020", "#F6E05E", "#FF4D4F", "#8B9A97"
@@ -143,14 +144,14 @@ def kpi(col, label, value, color, sub=""):
                  f"<div class='v'>{value}</div><div class='l'>{sub or '&nbsp;'}</div></div>", unsafe_allow_html=True)
 
 
-# ---------------------------------------------------------------- header with the view switcher
-h1, h2 = st.columns([1, 2.4], vertical_alignment="center")
-h1.markdown("<div class='brand'>Rahi <span style='color:#22C55E'>●</span></div>"
-            "<div class='sub'>Road accidents and hazards identification</div>", unsafe_allow_html=True)
-view = h2.segmented_control("View", VIEWS, default=VIEWS[0], key="view", label_visibility="collapsed") or VIEWS[0]
-
 with st.sidebar:
-    st.markdown("### Replay")
+    if LOGO is not None:
+        st.logo(str(LOGO), size="large")
+    st.markdown("<div class='brand'>RAHI</div>"
+                "<div class='sub'>Road accidents and hazards identification</div>", unsafe_allow_html=True)
+    view = st.radio("View", VIEWS, key="view")
+    st.divider()
+    st.markdown("**Replay**")
     c1, c2 = st.columns(2)
     c1.button("Pause" if ss.playing else "Play", on_click=toggle, type="primary")
     c2.button("Reset", on_click=reset)
@@ -218,6 +219,14 @@ if view == "Control room":
                     f"<span class='dot' style='background:{AMBER}'></span>High &nbsp; "
                     f"<span class='dot' style='background:{YELLOW}'></span>To verify &nbsp; "
                     f"<span class='dot' style='background:{GREEN}'></span>Confirmed / clear</div>", unsafe_allow_html=True)
+        k = st.columns(4)
+        ncam = int(arrived.camera.nunique())
+        kpi(k[0], "Cameras reporting", ncam, GREEN if ncam else GREY, f"of {len(cams)} on map")
+        kpi(k[1], "Open incidents", n_open, GREEN if n_open == 0 else AMBER if n_open <= 3 else RED, "need an operator")
+        kpi(k[2], "Confirmed / false", f"{n_conf} / {n_false}", GREEN if n_conf >= n_false else AMBER, "operator decisions")
+        prec = n_conf / (n_conf + n_false) if n_conf + n_false else None
+        kpi(k[3], "Operator precision", f"{prec:.0%}" if prec is not None else "–",
+            GREY if prec is None else GREEN if prec >= 0.8 else AMBER if prec >= 0.5 else RED, "confirmed ÷ decided")
         left, mid, right = st.columns([1.5, 1.7, 1.4], gap="medium")
 
         with left:
@@ -245,14 +254,6 @@ if view == "Control room":
                         ss.selected = int(e.id)
 
         with mid:
-            k = st.columns(4)
-            ncam = int(arrived.camera.nunique())
-            kpi(k[0], "Cameras reporting", ncam, GREEN if ncam else GREY, f"of {len(cams)} on map")
-            kpi(k[1], "Open incidents", n_open, GREEN if n_open == 0 else AMBER if n_open <= 3 else RED, "need an operator")
-            kpi(k[2], "Confirmed / false", f"{n_conf} / {n_false}", GREEN if n_conf >= n_false else AMBER, "operator decisions")
-            prec = n_conf / (n_conf + n_false) if n_conf + n_false else None
-            kpi(k[3], "Operator precision", f"{prec:.0%}" if prec is not None else "–",
-                GREY if prec is None else GREEN if prec >= 0.8 else AMBER if prec >= 0.5 else RED, "confirmed ÷ decided")
             try:
                 draw_map(arrived)
             except Exception:
