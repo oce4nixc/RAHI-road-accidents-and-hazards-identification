@@ -1,24 +1,19 @@
 """Build the data/ folder that app.py (Rahi control room) reads.
 
-Two modes
----------
-1) Real events, from one or more rahi.pipeline runs:
+1) Real events from rahi.pipeline runs (written to data/replay/):
 
     python prepare_replay.py --run runs/real1 \
-        --loc "cam_demo=28.6280,77.2410,Test camera"
+        --loc "highway_stress=28.6280,77.2410,Test clip (stock footage)"
 
-   Each --run folder must contain events.jsonl (and, if the pipeline saved them,
-   the evidence clips it names in the "clip" field). Output goes to data/replay/.
-   app.py prefers data/replay/ and falls back to data/demo/.
+2) Add SIMULATED events to an existing data/replay/ so the dashboard has more to show.
+   They are tagged origin="simulated" and the app labels them SIM. Re-running replaces
+   the previous simulated events and never touches the recorded ones:
 
-2) A clearly synthetic demo set, so the app always starts:
+    python prepare_replay.py --add-sim 45 --data data
 
-    python prepare_replay.py --demo
+3) A fully synthetic demo set (written to data/demo/, used when data/replay/ is absent):
 
-   Output goes to data/demo/. The app labels it "synthetic demo set".
-
-Several --run folders are interleaved on one replay clock. Use --stagger to start
-each run N seconds after the previous one so they do not all fire at t=0.
+    python prepare_replay.py --demo --n 48
 """
 from __future__ import annotations
 
@@ -57,6 +52,12 @@ def read_events(path: Path) -> list[dict]:
     return rows
 
 
+def write_events(path: Path, rows: list[dict]) -> None:
+    rows = sorted(rows, key=lambda r: r["t"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+
+
 def find_clip(run: Path, clip_field) -> Path | None:
     """The pipeline stores a path; it may be relative to another working dir, so try a few places."""
     if not isinstance(clip_field, str) or not clip_field:
@@ -71,6 +72,7 @@ def find_clip(run: Path, clip_field) -> Path | None:
 
 def write_cameras(data_dir: Path, locs: dict[str, tuple[str, float, float]], force: bool) -> None:
     path = data_dir / "cameras.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
     cams = json.loads(path.read_text()) if path.exists() else {}
     for key, (name, lat, lon) in locs.items():
         if key in cams and not force:
@@ -90,6 +92,43 @@ def parse_loc(text: str) -> tuple[str, tuple[str, float, float]]:
         sys.exit(f'--loc must look like "cam_demo=28.628,77.241,Camera name" (got: {text!r})')
 
 
+# ---------------------------------------------------------------- simulated events
+def make_sim_events(n: int, cams: list[str], t_start: float, t_end: float, rng: random.Random) -> list[dict]:
+    """Plausible incident 'stories' (a stop that escalates to a stall, wrong-way, collision, emergency).
+    Everything here is invented and tagged origin='simulated'."""
+    if not cams:
+        sys.exit("No cameras to attach simulated events to.")
+    t_end = max(t_end, t_start + 60)
+    out: list[dict] = []
+    tid = 100
+
+    def add(kind, cam, lane, t, conf, sev, details, track):
+        out.append({"video": f"sim_{cam}.mp4", "camera": cam, "type": kind, "t": round(t, 2),
+                    "frame": int(t * 25), "confidence": round(conf, 3), "severity": sev, "lane": lane,
+                    "track_id": track, "clip": None, "details": details, "origin": "simulated"})
+
+    while len(out) < n:
+        cam, lane = rng.choice(cams), rng.choice(["LEFT", "MID", "RIGHT"])
+        t = rng.uniform(t_start, t_end - 40)
+        tid += 1
+        r = rng.random()
+        if r < 0.35:  # a stop that may escalate to a stall
+            d = {"stopped_s": round(rng.uniform(6, 12), 1), "peers": rng.randint(3, 22), "cls": rng.choice(["car", "car", "truck", "bus"])}
+            add("abnormal_stop", cam, lane, t, rng.uniform(0.45, 0.85), "medium", d, tid)
+            if rng.random() < 0.8:
+                d2 = {**d, "stopped_s": round(rng.uniform(20, 28), 1)}
+                add("stalled_vehicle", cam, lane, t + rng.uniform(10, 25), rng.uniform(0.5, 0.9), "high", d2, tid)
+        elif r < 0.55:
+            add("wrong_way", cam, lane, t, rng.uniform(0.55, 0.95), "critical", {"cos": round(rng.uniform(-0.99, -0.6), 2), "cls": "car"}, tid)
+        elif r < 0.70:
+            add("collision_suspected", cam, lane, t, rng.uniform(0.5, 0.9), "critical", {"peers": rng.randint(2, 15), "cls": "car"}, tid)
+        else:
+            add("emergency_vehicle", cam, lane, t, rng.uniform(0.6, 0.95), "info",
+                {"vehicle": rng.choice(["Ambulance", "Fire tender", "Police vehicle"])}, tid)
+    return sorted(out, key=lambda r: r["t"])[:n]
+
+
+# ---------------------------------------------------------------- modes
 def build_real(args) -> None:
     data_dir = Path(args.data)
     out = data_dir / "replay"
@@ -117,6 +156,7 @@ def build_real(args) -> None:
                 r["severity"] = "medium"
             r["t"] = round(float(r["t"]) + offset, 2)
             r["confidence"] = round(float(r["confidence"]), 3)
+            r["origin"] = "recorded"
             src = find_clip(run, r.get("clip"))
             if src is not None:
                 new_name = f"r{idx}_{src.name}"
@@ -131,46 +171,45 @@ def build_real(args) -> None:
             all_rows.append(r)
         print(f"{run}: {len(rows)} events")
 
-    all_rows.sort(key=lambda r: r["t"])
-    (out / "events.jsonl").write_text("\n".join(json.dumps(r) for r in all_rows) + "\n")
-
-    cams_in_events = sorted({r["camera"] for r in all_rows})
+    write_events(out / "events.jsonl", all_rows)
     write_cameras(data_dir, locs, args.force)
     known = json.loads((data_dir / "cameras.json").read_text())
-    unplaced = [c for c in cams_in_events if c not in known]
+    unplaced = sorted({r["camera"] for r in all_rows} - set(known))
     print(f"\nWrote {out / 'events.jsonl'}: {len(all_rows)} events, {copied} evidence clips copied")
     if missing_clips:
         print(f"WARNING: {missing_clips} events name a clip file that was not found; they will show 'no evidence clip'.")
-    if unplaced:
-        print("WARNING: no map location for: " + ", ".join(unplaced))
-        for c in unplaced:
-            print(f'   add:  --loc "{c}=LAT,LON,Display name"')
-    print("Next: commit the whole data/ folder to GitHub, then reboot the Streamlit app.")
+    for c in unplaced:
+        print(f'WARNING: no map location for {c}. Add:  --loc "{c}=LAT,LON,Display name"')
+    if args.add_sim:
+        add_sim(args)
+    else:
+        print("Next: commit the whole data/ folder to GitHub.")
+
+
+def add_sim(args) -> None:
+    data_dir = Path(args.data)
+    evp = data_dir / "replay" / "events.jsonl"
+    if not evp.exists():
+        sys.exit(f"{evp} not found. Build the recorded events first with --run.")
+    rows = [r for r in read_events(evp) if r.get("origin", "recorded") != "simulated"]
+    for r in rows:
+        r.setdefault("origin", "recorded")
+    write_cameras(data_dir, DEMO_CAMERAS, False)
+    real_cams = {r["camera"] for r in rows}
+    cams = [k for k in DEMO_CAMERAS if k not in real_cams]
+    t_end = max([170.0] + [r["t"] + 100 for r in rows])
+    sim = make_sim_events(args.add_sim, cams, 10.0, t_end, random.Random(args.seed))
+    write_events(evp, rows + sim)
+    print(f"Kept {len(rows)} recorded events, added {len(sim)} SIMULATED events on {len(cams)} cameras -> {evp}")
+    print("Next: commit the whole data/ folder to GitHub.")
 
 
 def build_demo(args) -> None:
     data_dir = Path(args.data)
-    out = data_dir / "demo"
-    out.mkdir(parents=True, exist_ok=True)
-    rng = random.Random(7)
-    kinds = [("stalled_vehicle", "high"), ("abnormal_stop", "medium"), ("wrong_way", "critical"),
-             ("collision_suspected", "critical"), ("emergency_vehicle", "info")]
-    rows = []
-    for i in range(24):
-        kind, sev = rng.choice(kinds)
-        cam = rng.choice(sorted(DEMO_CAMERAS))
-        lane = rng.choice(["LEFT", "MID", "RIGHT"])
-        rows.append({
-            "video": f"demo_{i:02d}.mp4", "camera": cam, "type": kind,
-            "t": round(rng.uniform(5, 170), 2), "confidence": round(rng.uniform(0.45, 0.95), 3),
-            "severity": sev, "lane": lane, "clip": None,
-            "details": {"stopped_s": float(rng.choice([6, 9, 14, 22])), "peers": rng.randint(2, 20), "cls": "car",
-                        "cos": round(rng.uniform(-0.99, -0.6), 2)},
-        })
-    rows.sort(key=lambda r: r["t"])
-    (out / "events.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n")
-    write_cameras(data_dir, {k: v for k, v in DEMO_CAMERAS.items()}, args.force)
-    print(f"Wrote synthetic demo set: {out / 'events.jsonl'} ({len(rows)} events, SYNTHETIC)")
+    write_cameras(data_dir, DEMO_CAMERAS, args.force)
+    sim = make_sim_events(args.n, list(DEMO_CAMERAS), 5.0, 175.0, random.Random(args.seed))
+    write_events(data_dir / "demo" / "events.jsonl", sim)
+    print(f"Wrote synthetic demo set: {data_dir / 'demo' / 'events.jsonl'} ({len(sim)} events, SIMULATED)")
 
 
 def main() -> None:
@@ -181,14 +220,19 @@ def main() -> None:
     ap.add_argument("--data", default="data", help="data folder read by app.py")
     ap.add_argument("--clean", action="store_true", help="delete data/replay before writing")
     ap.add_argument("--force", action="store_true", help="overwrite existing camera locations")
+    ap.add_argument("--add-sim", type=int, default=0, metavar="N", help="add N simulated events to data/replay")
     ap.add_argument("--demo", action="store_true", help="write the synthetic demo set instead")
+    ap.add_argument("--n", type=int, default=48, help="events in the --demo set")
+    ap.add_argument("--seed", type=int, default=7)
     args = ap.parse_args()
     if args.demo:
         build_demo(args)
     elif args.run:
         build_real(args)
+    elif args.add_sim:
+        add_sim(args)
     else:
-        ap.error("give at least one --run folder, or --demo")
+        ap.error("give --run, --add-sim N, or --demo")
 
 
 if __name__ == "__main__":
