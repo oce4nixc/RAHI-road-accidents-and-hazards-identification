@@ -58,3 +58,6 @@ cd app && pip install -r requirements.txt && streamlit run app.py
 
 ## More datasets (replay with many cameras)
 Put clips in Drive `rahi_videos/` named `accident_*.mp4` / `normal_*.mp4`, run the "Many videos" cells in the notebook, then upload `app/data/replay/`. Each video becomes a camera (placeholder map location, marked as such). Candidate sources: TAD (freeway accident surveillance), Iowa DOT / AI City anomaly clips (stalled vehicles, needs registration), Highway Traffic Videos (Kaggle, normal traffic), and your own phone clips from a safe vantage point. Check each licence and terms.
+
+## Accident classifier (trainable part)
+Frozen ResNet18 frame features -> sliding windows -> multiple-instance logistic regression, trained on video-level labels (`accident_*` / `normal_*`). `train/extract_features.py` -> `train/train_accident_clf.py` -> `tools/classify_videos.py`. The split is by video. Trained on freeway-camera data it will not transfer cleanly to Indian roads without Indian footage.

@@ -14,15 +14,15 @@ import subprocess
 from pathlib import Path
 
 ap = argparse.ArgumentParser()
-ap.add_argument("--events", required=True)
+ap.add_argument("--events", nargs="+", required=True, help="one or more events.jsonl files to merge")
 ap.add_argument("--out", default="app/data/replay")
-ap.add_argument("--report", default=None, help="eval_report.json from eval/evaluate.py --out")
+ap.add_argument("--report", nargs="*", default=[], help="eval_report.json files; use name=path to keep several side by side")
 ap.add_argument("--camera-per-video", action="store_true")
 ap.add_argument("--place-around", default=None, help="LAT,LON for placeholder camera locations")
 a = ap.parse_args()
 out = Path(a.out)
 (out / "clips").mkdir(parents=True, exist_ok=True)
-rows = [json.loads(l) for l in open(a.events) if l.strip()]
+rows = [json.loads(l) for ev in a.events for l in open(ev) if l.strip()]
 for r in rows:
     if a.camera_per_video:
         r["camera"] = Path(r["video"]).stem
@@ -47,6 +47,13 @@ if a.place_around:
         ang, rad = 2 * math.pi * i / max(len(names), 1), 0.03 + 0.012 * (i // 10)
         cams[n] = {"name": n, "lat": round(lat0 + rad * math.sin(ang), 5), "lon": round(lon0 + rad * math.cos(ang), 5), "placeholder": True}
     (out / "cameras.json").write_text(json.dumps(cams, indent=1))
-if a.report and Path(a.report).is_file():
-    shutil.copy(a.report, out / "eval_report.json")
+reports = {}
+for item in a.report:
+    name, _, path = item.partition("=") if "=" in item else ("evaluation", "", item)
+    if Path(path or name).is_file():
+        reports[name] = json.load(open(path or name))
+if len(reports) == 1 and "evaluation" in reports:
+    (out / "eval_report.json").write_text(json.dumps(reports["evaluation"], indent=2))
+elif reports:
+    (out / "eval_report.json").write_text(json.dumps(reports, indent=2))
 print(f"{len(rows)} events from {len({r['video'] for r in rows})} videos -> {out}")

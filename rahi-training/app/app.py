@@ -46,6 +46,8 @@ html, body, .stApp, [data-testid="stSidebar"], .stMarkdown, .stButton button, la
 .tag-sim{{background:rgba(224,160,48,.16);color:{MUSTARD};border:1px solid {MUSTARD}}}
 .tag-rec{{background:rgba(163,179,82,.16);color:{OLIVE_L};border:1px solid {OLIVE_L}}}
 .sub{{opacity:.7;font-size:12px;line-height:1.3;margin-bottom:6px}}
+img[data-testid="stLogo"]{{height:3.4rem !important;max-width:none !important}}
+[data-testid="stSidebarHeader"]{{min-height:4.6rem}}
 </style>""", unsafe_allow_html=True)
 
 GREEN, AMBER, YELLOW, RED = OLIVE_L, MUSTARD, SAND, ORANGE
@@ -80,10 +82,14 @@ def load():
     return df, cams, base.name == "demo"
 
 
-df, cams, is_demo = load()
-n_sim = int((df.origin == "simulated").sum())
-T = float(max(df.t.max() + 15, 60))
+all_df, cams, is_demo = load()
 ss = st.session_state
+n_sim = int((all_df.origin == "simulated").sum())
+has_rec = bool((all_df.origin != "simulated").any())
+df = all_df if ss.get("show_sim", not has_rec) else all_df[all_df.origin != "simulated"]
+if df.empty:
+    df = all_df
+T = float(max(df.t.max() + 15, 60))
 for k, v in (("clock", 0.0), ("playing", False), ("selected", None), ("decisions", {}), ("published", []), ("log", [])):
     ss.setdefault(k, v)
 
@@ -124,12 +130,33 @@ def decide(i, decision, e):
 def advise(kind, e):
     cam = cam_of(e["camera"])
     if kind == "publish":
-        ss.published.append({"text": f"{LABEL.get(e['type'], e['type'])} near {cam['name']}. Expect delays and consider an alternate route.",
+        if any(p["id"] == int(e["id"]) for p in ss.published):
+            ss.toast = "Already published"
+            return
+        ss.published.append({"id": int(e["id"]), "type": e["type"], "camera": e["camera"], "lane": e.get("lane", ""),
                              "severity": e["severity"], "t": float(ss.clock)})
         ss.toast = "Published to the public feed"
     else:
         ss.toast = "Advisory sent to the signal operator (advisory only)"
     record({"event_id": int(e["id"]), "action": kind, "camera": e["camera"]})
+
+
+def retract(i):
+    ss.published = [p for p in ss.published if p["id"] != i]
+    ss.toast = "Advisory retracted"
+    record({"event_id": int(i), "action": "retract"})
+
+
+ADVICE = {"stalled_vehicle": "A vehicle is stopped in the carriageway. Slow down, expect delays and consider an alternate route.",
+          "abnormal_stop": "Traffic is stopping unusually here. Expect delays ahead.",
+          "wrong_way": "A wrong-way vehicle has been reported. Drive with extra caution and keep your distance.",
+          "collision_suspected": "A possible collision has been reported. Expect closures or delays and consider an alternate route.",
+          "emergency_vehicle": "An emergency vehicle is approaching. Move aside and give way."}
+
+
+def payload_of(e):
+    return {k: (v.item() if hasattr(v, "item") else v) for k, v in e.to_dict().items()
+            if k in ("id", "type", "camera", "t", "confidence", "severity", "lane")}
 
 
 def assign(name, p):
@@ -158,8 +185,12 @@ def kpi(col, label, value, color, sub=""):
 with st.sidebar:
     if LOGO.exists():
         st.logo(str(LOGO), size="large", icon_image=str(ICON) if ICON.exists() else None)
+    else:
+        st.markdown("<div style='font-size:34px;font-weight:800;letter-spacing:.14em'>RAHI</div>", unsafe_allow_html=True)
     st.markdown("<div class='sub'>Road accidents and hazards identification</div>", unsafe_allow_html=True)
     view = st.radio("View", VIEWS, key="view")
+    st.checkbox("Include simulated (SIM) events", value=not has_rec, key="show_sim",
+                help="Simulated events are placeholders with no video. Recorded events come from real footage.")
     st.divider()
     st.markdown("**Replay**")
     c1, c2 = st.columns(2)
@@ -295,7 +326,7 @@ if view == "Control room":
             st.write(why(e))
             st.progress(float(e.confidence), text=f"Confidence {e.confidence:.0%}")
             st.caption("Confidence is heuristic until calibrated on held-out data.")
-            payload = {k: (v.item() if hasattr(v, "item") else v) for k, v in e.to_dict().items() if k in ("id", "type", "camera", "t", "confidence", "severity")}
+            payload = {k: (v.item() if hasattr(v, "item") else v) for k, v in e.to_dict().items() if k in ("id", "type", "camera", "t", "confidence", "severity", "lane")}
             if status(e.id) == "open":
                 a, b = st.columns(2)
                 a.button("Confirm & dispatch", key=f"ok_{e.id}", type="primary", on_click=decide, args=(int(e.id), "confirmed", payload))
@@ -318,35 +349,107 @@ if view == "Control room":
 
 elif view == "Model performance":
     st.subheader("Model performance")
+    st.caption("Three views of how well the system is doing: what it detected, what operators confirmed, and the offline test results.")
+    inc_sim = st.checkbox("Include simulated events in these stats", value=False, key="perf_sim")
+    dd = all_df if inc_sim else all_df[all_df.origin != "simulated"]
+
+    st.markdown("### 1 · Detections in this replay")
+    if dd.empty:
+        st.info("No recorded detections yet. Run the pipeline on real footage and load the replay data.")
+    else:
+        k = st.columns(4)
+        kpi(k[0], "Events detected", len(dd), GREEN, "from recorded footage" if not inc_sim else "incl. simulated")
+        kpi(k[1], "Cameras / videos", f"{dd.camera.nunique()} / {dd.video.nunique() if 'video' in dd else '–'}", GREEN, "with at least one event")
+        kpi(k[2], "Mean confidence", f"{dd.confidence.mean():.0%}", AMBER if dd.confidence.mean() < 0.7 else GREEN, "heuristic, uncalibrated")
+        kpi(k[3], "Events with a clip", f"{dd.clip_path.notna().mean():.0%}", GREEN if dd.clip_path.notna().mean() > 0.9 else AMBER, "evidence video")
+        c1, c2 = st.columns(2)
+        c1.markdown("**Events by type**")
+        c1.bar_chart(dd.type.map(lambda x: LABEL.get(x, x)).value_counts())
+        c2.markdown("**Confidence distribution**")
+        bins = pd.cut(dd.confidence, [0, .4, .5, .6, .7, .8, .9, 1.0], include_lowest=True)
+        c2.bar_chart(bins.value_counts().sort_index().rename(lambda x: f"{x.left:.1f}-{x.right:.1f}"))
+        per = dd.groupby("camera").agg(events=("id", "count"), mean_confidence=("confidence", "mean")).round(2)
+        st.markdown("**Busiest cameras**")
+        st.dataframe(per.sort_values("events", ascending=False).head(15))
+
+    st.markdown("### 2 · Operator feedback")
+    dec = pd.DataFrame([r for r in ss.log if "decision" in r])
+    if dec.empty:
+        st.info("Confirm or reject incidents in the Control room and the precision per incident type appears here.")
+    else:
+        tab = dec.groupby("type").decision.value_counts().unstack(fill_value=0)
+        for col in ("confirmed", "false_alert"):
+            if col not in tab:
+                tab[col] = 0
+        tab["precision"] = (tab["confirmed"] / (tab["confirmed"] + tab["false_alert"])).round(2)
+        st.dataframe(tab[["confirmed", "false_alert", "precision"]])
+        st.caption("Precision here is the share of alerts operators confirmed. It measures alert quality, not missed incidents (recall).")
+
+    st.markdown("### 3 · Offline evaluation on labelled videos")
     rp = BASE / "eval_report.json"
     if not rp.exists():
-        st.info("No evaluation loaded yet. Run evaluate.py with --out data/replay/eval_report.json on labelled videos.")
+        st.info("No evaluation loaded yet. Train/evaluate in the notebook and include the report when packaging the replay data.")
     else:
         rep = json.loads(rp.read_text())
-        st.caption("Computed offline by evaluate.py. Small test sets have wide error bars, so read this as a pilot result.")
-        vl = rep.get("video_level")
-        if vl:
-            a, b = st.columns(2)
-            a.metric("Accident videos flagged", f"{vl['accident_flagged']} / {vl['accident_videos']}")
-            b.metric("Normal videos with false alarms", f"{vl['normal_flagged']} / {vl['normal_videos']}")
-            st.dataframe(pd.DataFrame(vl["per_video"]), hide_index=True)
-        for key, res in rep.items():
-            if key == "video_level" or not isinstance(res, dict):
-                continue
-            with st.expander(key, expanded=(key == "overall")):
-                st.dataframe(pd.DataFrame(res).T)
+        sources = {"evaluation": rep} if "video_level" in rep else {k: v for k, v in rep.items() if isinstance(v, dict)}
+        st.caption("Computed offline on held-out videos. Small test sets have wide error bars, so read this as a pilot result.")
+        for name, src in sources.items():
+            st.markdown(f"**{name}**")
+            vl = src.get("video_level")
+            if vl:
+                a_, b_ = st.columns(2)
+                a_.metric("Accident videos flagged", f"{vl['accident_flagged']} / {vl['accident_videos']}")
+                b_.metric("Normal videos with false alarms", f"{vl['normal_flagged']} / {vl['normal_videos']}")
+                st.dataframe(pd.DataFrame(vl["per_video"]), hide_index=True)
+            for key, res in src.items():
+                if key == "video_level" or not isinstance(res, dict):
+                    continue
+                with st.expander(f"{name} · {key}", expanded=(key == "overall")):
+                    if all(isinstance(v, dict) for v in res.values()):
+                        st.dataframe(pd.DataFrame(res).T)
+                    else:
+                        st.json(res)
 
 elif view == "Public feed":
+    msg = ss.pop("toast", None)
+    if msg:
+        st.toast(msg)
     st.subheader("Public incident feed")
-    st.caption("What drivers would see: confirmed incidents published by the control room.")
-    if is_demo or n_sim:
-        st.info("Includes simulated events. Recorded footage events are marked RECORDED in the control room.")
-    if not ss.published:
-        st.info("Nothing published yet. Confirm an incident in the control room, then publish it.")
-    for p in reversed(ss.published):
-        m, s = divmod(int(p["t"]), 60)
-        st.markdown(f"<div class='card' style='border-left:5px solid {GREEN}'><span class='pill' style='background:{GREEN}'>"
-                    f"Live</span> &nbsp;{p['text']}<br><small>Published at replay {m:02d}:{s:02d}</small></div>", unsafe_allow_html=True)
+    st.caption("What drivers see: incidents the control room has confirmed and published, with a suggested action.")
+    if n_sim and ss.get("show_sim", not has_rec):
+        st.info("Simulated events are included. Untick the box in the sidebar to use recorded footage only.")
+    pub_ids = {p["id"] for p in ss.published}
+    ready = [i for i, d in ss.decisions.items() if d["decision"] == "confirmed" and i not in pub_ids]
+    k = st.columns(3)
+    kpi(k[0], "Live advisories", len(ss.published), GREEN if ss.published else GREY, "visible to drivers")
+    kpi(k[1], "Locations affected", len({p["camera"] for p in ss.published}), AMBER if ss.published else GREY, "with an advisory")
+    kpi(k[2], "Ready to publish", len(ready), MUSTARD if ready else GREY, "confirmed, not yet public")
+    left, right = st.columns([1.6, 1], gap="large")
+    with left:
+        st.markdown("### Live now")
+        if not ss.published:
+            st.info("No live advisories. Confirm an incident in the Control room, then publish it from the verify panel or from the list on the right.")
+        for p in reversed(ss.published):
+            m, s = divmod(int(p["t"]), 60)
+            c = cam_of(p["camera"])
+            st.markdown(f"<div class='card' style='border-left:5px solid {SEV_COLOR.get(p['severity'], GREEN)}'>"
+                        f"<b>{LABEL.get(p['type'], p['type'])}</b> · {c['name']}{' · lane ' + p['lane'] if p.get('lane') else ''}<br>"
+                        f"{ADVICE.get(p['type'], 'Expect delays in this area.')}<br>"
+                        f"<small>Published at replay {m:02d}:{s:02d}</small></div>", unsafe_allow_html=True)
+            st.button("Retract", key=f"rt{p['id']}", on_click=retract, args=(p["id"],))
+        pts = pd.DataFrame([{"lat": cam_of(p["camera"])["lat"], "lon": cam_of(p["camera"])["lon"]} for p in ss.published if p["camera"] in cams])
+        if not pts.empty:
+            st.markdown("### Where")
+            st.map(pts, color=GREEN, size=400)
+    with right:
+        st.markdown("### Ready to publish")
+        if not ready:
+            st.caption("Nothing waiting. Incidents you confirm in the Control room appear here.")
+        for i in ready:
+            e = all_df[all_df.id == i].iloc[0]
+            st.markdown(f"<div class='card'><b>{LABEL.get(e.type, e.type)}</b><br><small>{cam_of(e.camera)['name']} · {e.confidence:.0%}</small></div>",
+                        unsafe_allow_html=True)
+            st.button("Publish to public feed", key=f"rp{i}", type="primary", on_click=advise, args=("publish", payload_of(e)))
 
 else:
     st.subheader("Decision log")
